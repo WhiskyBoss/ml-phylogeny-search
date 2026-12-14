@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>最大似然系統發生樹 ML Phylogeny Search</title>
+<style>
+:root{--bg:#0a1410;--card:#12211a;--card2:#182b21;--ink:#ecf6ef;--mut:#9db8a8;--acc:#7ee08a;--acc2:#ffd166;--acc3:#6cb8ff;--line:#274435}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:radial-gradient(900px 500px at 15% -10%,#1d4030,var(--bg));color:var(--ink)}
+header{padding:28px 18px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 .en{color:var(--acc);font-size:.52em;display:block;letter-spacing:.04em}
+.sub{color:var(--mut);line-height:1.6;max-width:800px}
+main{max-width:1100px;margin:auto;padding:14px 18px 30px;display:grid;grid-template-columns:1fr;gap:16px}
+@media(min-width:880px){main{grid-template-columns:380px 1fr}}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.card h2{margin:0 0 10px;font-size:17px}label{display:block;color:var(--mut);font-size:13px;margin:12px 0 5px}
+textarea,select{width:100%;background:#0b1a13;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13.5px;font-family:ui-monospace,Menlo,monospace}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1}
+button{background:var(--acc);color:#0c2412;border:0;border-radius:10px;padding:11px 12px;font-weight:700;cursor:pointer;font-size:14.5px}
+button.ghost{background:#0b1a13;color:var(--ink);border:1px solid var(--line);font-weight:600}
+button:active{transform:translateY(1px)}
+canvas{width:100%;height:auto;display:block;background:#0b1a13;border:1px solid var(--line);border-radius:12px}
+.mono{font-family:ui-monospace,Menlo,monospace;word-break:break-all;line-height:1.65;font-size:13.5px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin:12px 0}
+.stat{background:#0b1a13;border:1px solid var(--line);border-radius:12px;padding:10px}.stat b{display:block;font-size:19px;color:var(--acc2)}.stat span{color:var(--mut);font-size:12px}
+.note{color:var(--mut);font-size:13px;line-height:1.65}.err{color:#ff9d9d;min-height:20px;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}th{color:var(--mut)}
+.best{color:var(--acc);font-weight:700}
+footer{max-width:1100px;margin:auto;padding:0 18px 34px;color:var(--mut);font-size:13px;line-height:1.7}
+details{margin-top:10px}summary{cursor:pointer;color:var(--acc3)}
+.log{max-height:190px;overflow:auto;background:#0b1a13;border:1px solid var(--line);border-radius:12px;padding:10px}
+</style>
+</head>
+<body>
+<header>
+<h1>最大似然系統發生樹<span class="en">ML PHYLOGENY SEARCH · FELSENSTEIN PRUNING + NNI/SPR</span></h1>
+<p class="sub">給定多序列比對，以 Jukes–Cantor（JC69）或 Kimura 雙參數（K80）取代模型，用 Felsenstein 修剪演算法精確計算樹的對數似然值，再以 NNI／SPR 拓撲移動在樹空間中爬山搜尋最佳樹。</p>
+</header>
+<main>
+<section class="card">
+<h2>比對與模型</h2>
+<label for="preset">範例資料</label>
+<select id="preset">
+<option value="primates">靈長類風格（6 taxa，教學示意）</option>
+<option value="birds">鳥類風格（5 taxa，教學示意）</option>
+<option value="quartet">四分類群 Quartet（訊號明確）</option>
+</select>
+<label for="aln">多序列比對（每行：名稱 空格 序列 ACGT，長度須一致）</label>
+<textarea id="aln" rows="7" spellcheck="false"></textarea>
+<div class="err" id="err"></div>
+<label for="model">取代模型</label>
+<select id="model">
+<option value="JC69">JC69（Jukes–Cantor，單參數）</option>
+<option value="K80">K80（Kimura，轉換/顛換比 κ）</option>
+</select>
+<label>κ（transition/transversion，K80 用）：<span id="kappaVal">2.0</span></label>
+<input type="range" id="kappa" min="0.5" max="8" step="0.5" value="2">
+<label>枝長尺度 branch scale：<span id="scaleVal">1.00</span></label>
+<input type="range" id="scale" min="0.2" max="3" step="0.05" value="1">
+<label for="move">拓撲搜尋移動</label>
+<select id="move">
+<option value="both">NNI + SPR</option>
+<option value="nni">僅 NNI（最近鄰交換）</option>
+<option value="spr">僅 SPR（修剪再接枝）</option>
+</select>
+<div class="row" style="margin-top:16px">
+<button id="searchBtn">搜尋最佳樹 Search</button>
+<button id="randomBtn" class="ghost">隨機起始樹</button>
+</div>
+<div class="row" style="margin-top:10px">
+<button id="optScaleBtn" class="ghost">最佳化枝長尺度</button>
+<button id="resetBtn" class="ghost">重設範例</button>
+</div>
+<details>
+<summary>演算法說明</summary>
+<p class="note">修剪演算法：由葉往根，每個內部節點對 4 種可能鹼基計算「部分似然」L(s)=∏<sub>子節點</sub> Σ<sub>t</sub> P(s→t, 枝長)·L<sub>子</sub>(t)，根部以均勻先驗 π=¼ 加總；每位點取 log 後加總（相同位點型態先壓縮計數）。NNI 交換內部枝兩側的子樹；SPR 剪下一棵子樹再接枝到其他枝上。搜尋為貪婪爬山：接受第一個改善 lnL 的鄰居，直到局部最佳——樹空間龐大，不保證全域最佳（教學模型）。枝長以整體尺度參數化，未逐枝最佳化。</p>
+</details>
+</section>
+<section class="card">
+<h2>最佳樹</h2>
+<div class="stats">
+<div class="stat"><b id="stLnL">–</b><span>lnL 對數似然</span></div>
+<div class="stat"><b id="stTaxa">–</b><span>分類群 taxa</span></div>
+<div class="stat"><b id="stSites">–</b><span>比對位點</span></div>
+<div class="stat"><b id="stSteps">–</b><span>搜尋步數 / 評估樹數</span></div>
+</div>
+<canvas id="tree" width="920" height="460"></canvas>
+<p class="note">Newick：<span class="mono" id="newick"></span></p>
+<h2 style="margin-top:18px">搜尋歷程</h2>
+<div class="log mono" id="log"></div>
+<h2 style="margin-top:18px">模型比較（同一棵最佳樹）</h2>
+<table><thead><tr><th>模型</th><th>參數</th><th>lnL</th><th>AIC</th></tr></thead>
+<tbody id="modelTable"></tbody></table>
+<p class="note">AIC = 2k − 2lnL，k 含枝長尺度（JC69 k=1、K80 k=2，拓撲不計）。AIC 越小越好；K80 多一個參數，須以似然提升換取。</p>
+</section>
+</main>
+<footer>
+<p>免責聲明：本頁為非營利教育用途之教學模型。範例序列為示意資料，非真實物種序列；模型未含速率異質性（+Γ）、不變位點或逐枝長最佳化，結果不應作為分類學或演化研究結論。</p>
+</footer>
+<script>
+"use strict";
+var BASES="ACGT";
+var PRESETS={
+ primates:[
+  ["Human","ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT"],
+  ["Chimp","ACGTACGTACGTACGTACGTTCGTACGTACGTACGTACGTACGTACGT"],
+  ["Gorilla","ACGTACGTACGTACGTACGTACGTACGTTCGTACGTACGTACGTACGT"],
+  ["Orangutan","ACGTTCGTACGTACGTACGTACGTACGTACGTACGTTCGTACGTACGT"],
+  ["Macaque","TCGTTCGTTCGTTCGTACGTACGTACGTTCGTTCGTTCGTACGTACGT"],
+  ["Lemur","TCGTTCGTTCGTTCGTTCGTTCGTTCGTTCGTTCGTTCGTTCGTTCGT"]],
+ birds:[
+  ["Eagle","ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT"],
+  ["Falcon","ACGTACGTACGTACGTTCGTACGTACGTACGTACGTACGT"],
+  ["Owl","ACGTTCGTACGTACGTACGTACGTACGTTCGTACGTACGT"],
+  ["Penguin","TCGTTCGTTCGTTCGTACGTACGTACGTTCGTTCGTACGT"],
+  ["Ostrich","TCGTTCGTTCGTTCGTTCGTTCGTTCGTTCGTTCGTTCGT"]],
+ quartet:[
+  ["A","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+  ["B","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACCCC"],
+  ["C","CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"],
+  ["D","CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCAAAA"]]
+};
+function alnToText(rows){return rows.map(function(r){return r[0]+" "+r[1];}).join("\n");}
+function parseAlignment(text){
+ var rows=[];
+ String(text||"").split(/\n/).forEach(function(line){
+  line=line.trim();if(!line)return;
+  var m=line.split(/\s+/);
+  if(m.length>=2)rows.push({name:m[0],seq:m.slice(1).join("").toUpperCase().replace(/[^ACGT]/g,"")});
+ });
+ if(rows.length<3)throw new Error("至少需要 3 個分類群。");
+ var L=rows[0].seq.length;
+ if(!L)throw new Error("序列不可為空。");
+ for(var i=0;i<rows.length;i++)
+  if(rows[i].seq.length!==L)throw new Error("序列長度不一致："+rows[i].name+" 為 "+rows[i].seq.length+"，應為 "+L+"。");
+ return rows;
+}
+/* ---- substitution models: P(from,to,t) ---- */
+function isTransition(a,b){return (a==="A"&&b==="G")||(a==="G"&&b==="A")||(a==="C"&&b==="T")||(a==="T"&&b==="C");}
+function jcProb(a,b,t){
+ var e=Math.exp(-4*t/3);
+ return a===b?0.25+0.75*e:0.25-0.25*e;
+}
+function k80Prob(a,b,t,kappa){
+ kappa=kappa||2;
+ var beta=1/(kappa+2),alpha=kappa*beta; /* alpha+2beta=1 subs/site */
+ var e1=Math.exp(-4*beta*t),e2=Math.exp(-2*(alpha+beta)*t);
+ if(a===b)return 0.25+0.25*e1+0.5*e2;
+ if(isTransition(a,b))return 0.25+0.25*e1-0.5*e2;
+ return 0.25-0.25*e1;
+}
+function transProb(a,b,t,model,kappa){
+ return model==="K80"?k80Prob(a,b,t,kappa):jcProb(a,b,t);
+}
+/* ---- tree utilities: {name?,length,children?[]} ---- */
+function leaf(name,len){return{name:name,length:len==null?0.1:len};}
+function clone(t){return JSON.parse(JSON.stringify(t));}
+function toNewick(t,isRoot){
+ var s="";
+ if(t.children&&t.children.length)s="("+t.children.map(function(c){return toNewick(c,false);}).join(",")+")"+(t.name||"");
+ else s=t.name||"";
+ if(!isRoot)s+=":"+(t.length||0).toFixed(4);
+ return s+(isRoot?";":"");
+}
+function leafNames(t,out){out=out||[];if(!t.children||!t.children.length)out.push(t.name);else t.children.forEach(function(c){leafNames(c,out);});return out;}
+function canonical(t){
+ if(!t.children||!t.children.length)return t.name;
+ return "("+t.children.map(canonical).sort().join(",")+")";
+}
+function ladderTree(names,len){
+ var t=leaf(names[0],len);
+ for(var i=1;i<names.length;i++)t={length:len,children:[t,leaf(names[i],len)]};
+ t.length=0;return t;
+}
+function randomTree(names,len,rng){
+ rng=rng||Math.random;
+ var pool=names.map(function(n){return leaf(n,len);});
+ while(pool.length>1){
+  var i=Math.floor(rng()*pool.length),a=pool.splice(i,1)[0];
+  var j=Math.floor(rng()*pool.length),b=pool.splice(j,1)[0];
+  pool.push({length:len,children:[a,b]});
+ }
+ pool[0].length=0;return pool[0];
+}
+/* paths: arrays of child indices from root */
+function allPaths(t,path,out){
+ path=path||[];out=out||[];
+ out.push(path);
+ if(t.children)t.children.forEach(function(c,i){allPaths(c,path.concat(i),out);});
+ return out;
+}
+function nodeAt(t,path){var n=t;for(var i=0;i<path.length;i++)n=n.children[path[i]];return n;}
+function isInternal(n){return !!(n.children&&n.children.length);}
+/* NNI: for each internal edge parent->child (both internal),
+   swap one of child's subtrees with parent's other subtree. */
+function nniNeighbors(tree){
+ var out=[],seen={};
+ allPaths(tree).forEach(function(path){
+  if(!path.length)return;
+  var child=nodeAt(tree,path),parent=nodeAt(tree,path.slice(0,-1));
+  if(!isInternal(child)||!isInternal(parent))return;
+  var sibIdx=1-path[path.length-1];
+  for(var s=0;s<2;s++){
+   var t=clone(tree),p=nodeAt(t,path.slice(0,-1)),c=p.children[path[path.length-1]];
+   var tmp=c.children[s];c.children[s]=p.children[sibIdx];p.children[sibIdx]=tmp;
+   var key=canonical(t);
+   if(!seen[key]&&key!==canonical(tree)){seen[key]=1;out.push(t);}
+  }
+ });
+ return out;
+}
+/* SPR: prune subtree at path, regraft above every node of the reduced tree. */
+function sprNeighbors(tree){
+ var out=[],seen={},orig=canonical(tree);
+ allPaths(tree).forEach(function(path){
+  if(path.length<1)return;
+  var pruned=clone(nodeAt(tree,path));
+  var reduced=clone(tree);
+  var parent=nodeAt(reduced,path.slice(0,-1));
+  var sibling=parent.children[1-path[path.length-1]];
+  if(path.length===1){reduced=sibling;reduced.length=0;}
+  else{
+   var grand=nodeAt(reduced,path.slice(0,-2));
+   sibling.length=(sibling.length||0)+(parent.length||0);
+   grand.children[path[path.length-2]]=sibling;
+  }
+  var targets=allPaths(reduced);
+  targets.forEach(function(tp){
+   var t=clone(reduced),sub=clone(pruned);
+   var wrap={length:0.1,children:[sub,null]};
+   if(tp.length===0){wrap.children[1]=t;t.length=0.1;t=wrap;t.length=0;}
+   else{
+    var par=nodeAt(t,tp.slice(0,-1)),idx=tp[tp.length-1];
+    var target=par.children[idx];
+    wrap.length=(target.length||0.1)/2;target.length=(target.length||0.1)/2;
+    wrap.children[1]=target;par.children[idx]=wrap;
+   }
+   var key=canonical(t);
+   if(!seen[key]&&key!==orig){seen[key]=1;out.push(t);}
+  });
+ });
+ return out;
+}
+/* ---- Felsenstein pruning likelihood ---- */
+function sitePatterns(rows){
+ var map={},order=[];
+ for(var s=0;s<rows[0].seq.length;s++){
+  var key=rows.map(function(r){return r.seq[s];}).join("");
+  if(!map[key]){map[key]={pattern:key,count:0};order.push(map[key]);}
+  map[key].count++;
+ }
+ return order;
+}
+function logLikelihood(tree,rows,opts){
+ opts=opts||{};
+ var model=opts.model||"JC69",kappa=opts.kappa||2,scale=opts.scale==null?1:opts.scale;
+ var idx={};rows.forEach(function(r,i){idx[r.name]=i;});
+ var patterns=sitePatterns(rows),total=0;
+ /* postorder list once */
+ var order=[];
+ (function walk(t){if(t.children)t.children.forEach(walk);order.push(t);})(tree);
+ patterns.forEach(function(pat){
+  var partial=new Map(),logScale=0;
+  order.forEach(function(node){
+   var L=[0,0,0,0],b,c;
+   if(!isInternal(node)){
+    var ch=pat.pattern[idx[node.name]];
+    for(b=0;b<4;b++)L[b]=(BASES[b]===ch)?1:0;
+   }else{
+    for(b=0;b<4;b++){
+     var prod=1;
+     for(c=0;c<node.children.length;c++){
+      var child=node.children[c],cL=partial.get(child),sum=0;
+      for(var d=0;d<4;d++)
+       sum+=transProb(BASES[b],BASES[d],(child.length||0)*scale,model,kappa)*cL[d];
+      prod*=sum;
+     }
+     L[b]=prod;
+    }
+    var mx=Math.max.apply(null,L);
+    if(mx>0){for(b=0;b<4;b++)L[b]/=mx;logScale+=Math.log(mx);}
+   }
+   partial.set(node,L);
+  });
+  var rootL=partial.get(tree),site=0;
+  for(var b=0;b<4;b++)site+=0.25*rootL[b];
+  total+=pat.count*(Math.log(site)+logScale);
+ });
+ return total;
+}
+function search(tree,rows,opts){
+ opts=opts||{};
+ var move=opts.move||"both",maxSteps=opts.maxSteps||50;
+ var cur=clone(tree),curLL=logLikelihood(cur,rows,opts);
+ var history=[{lnL:curLL,newick:toNewick(cur,true),move:"起始樹"}];
+ var evaluated=1,steps=0;
+ while(steps<maxSteps){
+  var nbrs=[];
+  if(move==="nni"||move==="both")nbrs=nbrs.concat(nniNeighbors(cur).map(function(t){return{t:t,m:"NNI"};}));
+  if(move==="spr"||move==="both")nbrs=nbrs.concat(sprNeighbors(cur).map(function(t){return{t:t,m:"SPR"};}));
+  var best=null,bestLL=curLL,bestMove="";
+  nbrs.forEach(function(nb){
+   var ll=logLikelihood(nb.t,rows,opts);evaluated++;
+   if(ll>bestLL+1e-9){bestLL=ll;best=nb.t;bestMove=nb.m;}
+  });
+  if(!best)break;
+  cur=best;curLL=bestLL;steps++;
+  history.push({lnL:curLL,newick:toNewick(cur,true),move:bestMove});
+ }
+ return{tree:cur,lnL:curLL,history:history,steps:steps,evaluated:evaluated};
+}
+function optimizeScale(tree,rows,opts){
+ opts=opts||{};
+ var lo=0.02,hi=4,gr=(Math.sqrt(5)-1)/2;
+ function f(s){var o=Object.assign({},opts,{scale:s});return logLikelihood(tree,rows,o);}
+ var c=hi-gr*(hi-lo),d=lo+gr*(hi-lo),fc=f(c),fd=f(d);
+ for(var i=0;i<60;i++){
+  if(fc<fd){lo=c;c=d;fc=fd;d=lo+gr*(hi-lo);fd=f(d);}
+  else{hi=d;d=c;fd=fc;c=hi-gr*(hi-lo);fc=f(c);}
+ }
+ var s=(lo+hi)/2;return{scale:s,lnL:f(s)};
+}
+var state={tree:null,rows:null,lnL:null,history:[],evaluated:0};
+function ctxOf(id){try{var c=document.getElementById(id);return c&&c.getContext?c.getContext("2d"):null;}catch(e){return null;}}
+function drawTree(tree){
+ var c=document.getElementById("tree"),x=ctxOf("tree");if(!c||!x||!tree)return;
+ var W=c.width,H=c.height;x.clearRect(0,0,W,H);
+ var leaves=leafNames(tree),leafY={},maxDepth=0;
+ (function depth(t,d){maxDepth=Math.max(maxDepth,d);if(t.children)t.children.forEach(function(ch){depth(ch,d+(ch.length||0));});})(tree,0);
+ var top=36,bottom=H-30,left=30,right=W-170;
+ leaves.forEach(function(n,i){leafY[n]=leaves.length===1?(top+bottom)/2:top+i*(bottom-top)/(leaves.length-1);});
+ function X(d){return left+(maxDepth?d/maxDepth:0)*(right-left);}
+ x.lineWidth=2.4;x.font="15px system-ui";x.textAlign="left";
+ (function draw(t,d){
+  if(!isInternal(t)){
+   x.fillStyle="#ecf6ef";x.fillText(t.name,X(d)+10,leafY[t.name]+5);
+   x.fillStyle="#7ee08a";x.beginPath();x.arc(X(d),leafY[t.name],4,0,7);x.fill();
+   return leafY[t.name];
+  }
+  var ys=t.children.map(function(ch){
+   var cd=d+(ch.length||0),cy=draw(ch,cd);
+   x.strokeStyle="#7ee08a";x.beginPath();
+   x.moveTo(X(d),cy);x.lineTo(X(cd),cy);x.stroke();
+   x.fillStyle="#9db8a8";x.font="11px ui-monospace,monospace";
+   x.fillText((ch.length||0).toFixed(2),(X(d)+X(cd))/2-12,cy-5);x.font="15px system-ui";
+   return cy;
+  });
+  var y=(Math.min.apply(null,ys)+Math.max.apply(null,ys))/2;
+  x.strokeStyle="#7ee08a";x.beginPath();x.moveTo(X(d),Math.min.apply(null,ys));x.lineTo(X(d),Math.max.apply(null,ys));x.stroke();
+  x.fillStyle="#ffd166";x.beginPath();x.arc(X(d),y,4.5,0,7);x.fill();
+  return y;
+ })(tree,0);
+ x.fillStyle="#9db8a8";x.font="12px system-ui";
+ x.fillText("枝長（substitutions/site，示意）→",left,H-8);
+}
+function readOpts(){
+ return{model:document.getElementById("model").value,
+  kappa:+document.getElementById("kappa").value,
+  scale:+document.getElementById("scale").value,
+  move:document.getElementById("move").value};
+}
+function render(){
+ if(!state.tree||!state.rows)return;
+ var opts=readOpts();
+ state.lnL=logLikelihood(state.tree,state.rows,opts);
+ document.getElementById("stLnL").textContent=state.lnL.toFixed(2);
+ document.getElementById("stTaxa").textContent=state.rows.length;
+ document.getElementById("stSites").textContent=state.rows[0].seq.length;
+ document.getElementById("stSteps").textContent=Math.max(0,state.history.length-1)+" / "+state.evaluated;
+ document.getElementById("newick").textContent=toNewick(state.tree,true);
+ document.getElementById("log").innerHTML=state.history.map(function(h,i){
+  return (i===state.history.length-1?'<span class="best">':'<span>')+
+   "#"+i+" "+h.move+" lnL="+h.lnL.toFixed(3)+" "+h.newick+"</span>";}).join("<br>")||"（尚未搜尋）";
+ var rowsHtml=["JC69","K80"].map(function(m){
+  var o=Object.assign({},opts,{model:m});
+  var ll=logLikelihood(state.tree,state.rows,o),k=m==="K80"?2:1;
+  var aic=2*k-2*ll;
+  return "<tr"+(m===opts.model?' class="best"':"")+"><td>"+m+"</td><td>"+k+"</td><td>"+ll.toFixed(3)+"</td><td>"+aic.toFixed(2)+"</td></tr>";
+ }).join("");
+ document.getElementById("modelTable").innerHTML=rowsHtml;
+ drawTree(state.tree);
+}
+function loadFromUI(startTree){
+ var err=document.getElementById("err");
+ try{
+  state.rows=parseAlignment(document.getElementById("aln").value);
+  err.textContent="";
+ }catch(e){err.textContent=e.message;return false;}
+ var names=state.rows.map(function(r){return r.name;});
+ state.tree=startTree||ladderTree(names,0.1);
+ state.history=[{lnL:logLikelihood(state.tree,state.rows,readOpts()),
+  newick:toNewick(state.tree,true),move:"起始樹"}];
+ state.evaluated=1;render();return true;
+}
+function bind(){
+ document.getElementById("aln").value=alnToText(PRESETS.primates);
+ document.getElementById("preset").addEventListener("change",function(){
+  document.getElementById("aln").value=alnToText(PRESETS[this.value]);loadFromUI();
+ });
+ document.getElementById("resetBtn").addEventListener("click",function(){
+  document.getElementById("aln").value=alnToText(PRESETS[document.getElementById("preset").value]);loadFromUI();
+ });
+ document.getElementById("searchBtn").addEventListener("click",function(){
+  if(!state.tree&&!loadFromUI())return;
+  try{state.rows=parseAlignment(document.getElementById("aln").value);}
+  catch(e){document.getElementById("err").textContent=e.message;return;}
+  if(leafNames(state.tree).sort().join()!==state.rows.map(function(r){return r.name;}).sort().join())
+   if(!loadFromUI())return;
+  var res=search(state.tree,state.rows,readOpts());
+  state.tree=res.tree;state.history=res.history;state.evaluated=res.evaluated;render();
+ });
+ document.getElementById("randomBtn").addEventListener("click",function(){
+  try{state.rows=parseAlignment(document.getElementById("aln").value);}
+  catch(e){document.getElementById("err").textContent=e.message;return;}
+  loadFromUI(randomTree(state.rows.map(function(r){return r.name;}),0.1));
+ });
+ document.getElementById("optScaleBtn").addEventListener("click",function(){
+  if(!state.tree)return;
+  var r=optimizeScale(state.tree,state.rows,readOpts());
+  var slider=document.getElementById("scale");
+  slider.value=Math.min(3,Math.max(0.2,r.scale));
+  document.getElementById("scaleVal").textContent=(+slider.value).toFixed(2);
+  render();
+ });
+ ["model","move"].forEach(function(id){document.getElementById(id).addEventListener("change",render);});
+ document.getElementById("kappa").addEventListener("input",function(){
+  document.getElementById("kappaVal").textContent=(+this.value).toFixed(1);render();});
+ document.getElementById("scale").addEventListener("input",function(){
+  document.getElementById("scaleVal").textContent=(+this.value).toFixed(2);render();});
+ document.getElementById("aln").addEventListener("input",function(){loadFromUI();});
+ loadFromUI();
+ /* run an initial search so the page opens on an optimized tree */
+ var res=search(state.tree,state.rows,readOpts());
+ state.tree=res.tree;state.history=res.history;state.evaluated=res.evaluated;render();
+}
+window.__app={parseAlignment:parseAlignment,jcProb:jcProb,k80Prob:k80Prob,transProb:transProb,
+ isTransition:isTransition,logLikelihood:logLikelihood,search:search,
+ nniNeighbors:nniNeighbors,sprNeighbors:sprNeighbors,ladderTree:ladderTree,
+ randomTree:randomTree,toNewick:toNewick,canonical:canonical,leafNames:leafNames,
+ optimizeScale:optimizeScale,sitePatterns:sitePatterns,presets:PRESETS,state:state};
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",bind);else bind();
+</script>
+</body>
+</html>
